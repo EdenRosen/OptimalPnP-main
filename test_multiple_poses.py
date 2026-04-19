@@ -10,7 +10,7 @@ from pnp_general import calc_cost_numpy
 def run_proof_for_advisor():
     print("🚀 --- ULTIMATE CORESET PROOF: VARYING DATASET SIZES --- 🚀\n")
     
-    # נריץ את הניסוי על כמויות הולכות וגדלות של נתונים!
+    
     dataset_sizes = [200, 1000, 5000]
     
     for n_points in dataset_sizes:
@@ -18,7 +18,7 @@ def run_proof_for_advisor():
         print(f"📦 TEST: N = {n_points} POINTS")
         print("="*60)
         
-        # 1. הכנת נתונים
+        
         np.random.seed(42 + n_points)
         p3d = np.random.rand(n_points, 3) * 10
         p3d[:, 2] += 5.0 
@@ -28,7 +28,7 @@ def run_proof_for_advisor():
         V_list = np.array([ray_to_orthonormal_V(r) for r in rays])
         b_list = np.zeros((n_points, 2))
         
-        # 2. חישוב הקורסט
+        
         print(f"🔹 Running Caratheodory on {n_points} points...")
         t0 = time.time()
         weights_core, idx = pnp_point_to_ray_caratheodory_weights(p3d, V_list, b_list)
@@ -38,9 +38,9 @@ def run_proof_for_advisor():
         print(f"✅ Coreset computed in {t_core:.3f}s. Selected {coreset_size} points.")
         print(f"   (Data reduced by {(1 - coreset_size/n_points)*100:.2f}%)\n")
         
-        # 3. בדיקה מול פוזה רנדומלית "קשוחה"
+        
         R_test = R_scipy.random().as_matrix()
-        t_test = np.random.randn(3) * 100 # t גדול כדי שהעלות תהיה משמעותית
+        t_test = np.random.randn(3) * 100 
         
         print(f"🔄 Testing with a highly Random Pose (R, t)")
         

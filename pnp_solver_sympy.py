@@ -47,12 +47,12 @@ def solve_with_sympy_poly_optimized(equations):
         poly_eqs = [sp.Poly(e, *vars, domain='QQ') for e in equations]
         
         print(" ⏳ Step 2/3: Computing Groebner Basis (This is the heavy part)...")
-        # פקודה זו היא הלב של הפתרון, כאן בדרך כלל זה נתקע
+        
         basis = groebner(poly_eqs, *vars, order='lex')
         print(" ✅ Step 2/3: Finished Groebner Basis computation.")
         
         print(" ⏳ Step 3/3: Extracting roots from basis...")
-        # כאן SymPy פותר את המערכת המפושטת
+        
         solutions = sp.solve_poly_system(basis, *vars)
         
         return [[float(v) for v in sol] for sol in solutions]

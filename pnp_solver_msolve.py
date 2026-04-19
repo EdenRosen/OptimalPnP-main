@@ -58,17 +58,17 @@ def solve_object_space(p3d, p2d, weights=None):
 
     cache_file = "msolve_output_cache.txt"
 
-    # בדיקה: האם הקובץ כבר קיים?
+    
     if os.path.exists(cache_file):
         print(f" 💾 Loading msolve output from cache: {cache_file}")
         with open(cache_file, "r") as f:
             out_txt = f.read()
     else:
         print(f" 🚀 Cache not found. Running msolve solver...")
-        # הרצה של הסולבר המקורי
+        
         out_txt = run_msolve_pipeline(msolve_input)
         
-        # שמירת התוצאה לקובץ בפעם הראשונה
+        
         with open(cache_file, "w") as f:
             f.write(out_txt)
         print(f" ✅ Output saved to {cache_file} for future runs.")
@@ -96,18 +96,18 @@ def solve_object_space(p3d, p2d, weights=None):
     for i in range(len(raw_list)):
         raw_list[i] = [raw_list[i][j][0] for j in range(len(raw_list[0]))]
     
-    # ממיר הכל רקורסיבית לאובייקטי mpmath ללא איבוד דיוק
+    
     def to_float(item):
         if isinstance(item, list):
-            # מטפל ברשימות מקוננות (רקורסיה)
+            
             return [to_float(x) for x in item]
         
         elif isinstance(item, str):
-            # מטפל בפורמט השברים של msolve: "num / 2^exp"
+            
             if '/' in item:
                 num_str, denom_str = item.split('/')
                 num = float(num_str.replace(" ", ""))
-                # חילוץ המעריך מתוך ה-2^exp
+                
                 exp = int(denom_str.split('^')[1].strip())
                 return num / (2.0**exp)
             return float(item)

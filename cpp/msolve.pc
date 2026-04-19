@@ -1,0 +1,11 @@
+prefix=/usr/local
+exec_prefix=${prefix}
+libdir=${exec_prefix}/lib
+includedir=${prefix}/include
+
+Name: msolve
+URL: https://msolve.lip6.fr/
+Description: C library for solving multivariate polynomial systems
+Version: 0.9.4
+Libs: -L${libdir} -lmsolve -lflint -lmpfr -lgmp
+Cflags: -I${includedir}

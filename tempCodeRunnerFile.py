@@ -1,2 +1,2 @@
 
-    solver = SQPnPSolver(p3d, p2d)
+        quaternions = solve_with_sympy_traced(eqs)

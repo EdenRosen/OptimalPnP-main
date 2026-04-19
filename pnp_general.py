@@ -30,7 +30,7 @@ def project_points(R, t, p3d):
 # ===========================================
 
 def calc_cost_numpy(p3d, rays, R, t, weights=None):
-    """ מחשב את השגיאה הגיאומטרית הטהורה - מרחק נקודה לקרן """
+    
     n = len(p3d)
     if weights is None:
         weights = np.ones(n)
@@ -39,8 +39,8 @@ def calc_cost_numpy(p3d, rays, R, t, weights=None):
     active_points = 0
     
     for i in range(n):
-        if weights[i] < 1e-12: 
-            continue # מדלגים על משקל אפס
+        if weights[i] < 1e-12:
+            continue 
             
         active_points += 1
         v = rays[i]
@@ -94,31 +94,31 @@ def equations_for_pnp(p3d, p2d, weights):
     
 
 
-    # # ודא שהמיפוי הזה מיושם בדיוק כך (שים לב לסימנים!)
+    
     # M = np.zeros((4, 4))
-    # # אלכסון
+    
     # M[0,0] = Q[0,0] + Q[4,4] + Q[8,8]
     # M[1,1] = Q[0,0] - Q[4,4] - Q[8,8]
     # M[2,2] = -Q[0,0] + Q[4,4] - Q[8,8]
     # M[3,3] = -Q[0,0] - Q[4,4] + Q[8,8]
 
-    # # מחוץ לאלכסון (Horn mapping)
+    
     # M[0,1] = Q[7,5] - Q[5,7]; M[0,2] = Q[2,6] - Q[6,2]; M[0,3] = Q[3,1] - Q[1,3]
     # M[1,2] = Q[1,3] + Q[3,1]; M[1,3] = Q[6,2] + Q[2,6]; M[2,3] = Q[5,7] + Q[7,5]
 
-    # # סימטריה
+    
     # for i in range(4):
     #     for j in range(i+1, 4):
     #         M[j,i] = M[i,j]
-    # # --- 3. בניית משוואות SymPy (דרגה 2) ---
+    
     # q_vars = sp.symbols('q0 q1 q2 q3')
     # q0, q1, q2, q3 = q_vars
     
-    # # עיגול לשלמים (סקאלה של 1000) כדי ש-SymPy יטוס
+    
     # def to_rat(x): return sp.nsimplify(x, tolerance=1e-8, rational=True)
     # M_sp = sp.Matrix([[to_rat(x) for x in row] for row in M])
     
-    # # הנגזרת של q.T * M * q היא ליניארית: grad = 2 * M * q
+    
     # grad = 2 * M_sp * sp.Matrix(q_vars)
 
 
@@ -213,12 +213,12 @@ def find_best_solution(quaternions, p3d, p2d, rays, weights):
         # The optimal translation
         t_est = -(Winv_full @ rhs).flatten()
         
-        # בדיקת שגיאה
+        
         obj_err = 0
         for i in range(len(p3d)):
             pc = R_est @ p3d[i] + t_est
             v = rays_full[i]
-            # שגיאת מרחק מקרן אופטית
+            
             obj_err += weights[i] * np.sum((pc - v * np.dot(v, pc))**2)
         
         if obj_err < best_obj_err:

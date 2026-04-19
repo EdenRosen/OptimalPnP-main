@@ -131,12 +131,12 @@ def solve_with_sympy_poly_optimized(equations):
         poly_eqs = [sp.Poly(e, *vars, domain='QQ') for e in equations]
         
         print(" ⏳ Step 2/3: Computing Groebner Basis (This is the heavy part)...")
-        # פקודה זו היא הלב של הפתרון, כאן בדרך כלל זה נתקע
+        
         basis = groebner(poly_eqs, *vars, order='lex')
         print(" ✅ Step 2/3: Finished Groebner Basis computation.")
         
         print(" ⏳ Step 3/3: Extracting roots from basis...")
-        # כאן SymPy פותר את המערכת המפושטת
+        
         solutions = sp.solve_poly_system(basis, *vars)
         
         return [[float(v) for v in sol] for sol in solutions]
@@ -169,3 +169,86 @@ def solve_with_sympy_fast(equations):
             continue # If one guess fails to converge, try the next
             
     return results
+
+
+
+
+import sympy as sp
+import numpy as np
+
+# Global cache to store the "Trace" (structural meta-data)
+# Mimics msolve's ability to learn structural information from a first run 
+_MSOLVE_TRACER_CACHE = {}
+
+def solve_with_sympy_traced(eqs):
+    vars_sym = sp.symbols('q0 q1 q2 q3')
+    num_eqs = len(eqs)
+    trace_key = (num_eqs, len(vars_sym))
+    
+    try:
+        # STEP 1: Compute DRL Basis (fastest order for F4) [cite: 69, 101]
+        # msolve relies on <DRL because <LEX is usually much more expensive [cite: 10, 101]
+        gb = sp.groebner(eqs, *vars_sym, order='grlex')
+        
+        # STEP 2: LEARNING PHASE (Tracer Setup)
+        # Identify the basis monomials for the quotient ring P/I [cite: 121, 131]
+        if trace_key not in _MSOLVE_TRACER_CACHE:
+            poly_gb = [sp.Poly(g, *vars_sym) for g in gb]
+            leading_monomials = [p.LM for p in poly_gb]
+            
+            # Find monomials NOT divisible by the leading terms of the GB [cite: 72, 75]
+            basis_monomials = []
+            max_deg = sum(p.total_degree() for p in poly_gb)
+            for deg in range(max_deg + 1):
+                for mono in sp.itermonomials(vars_sym, deg):
+                    m_poly = sp.Poly(mono, *vars_sym)
+                    m_exp = m_poly.degree_list()
+                    is_divisible = False
+                    for lm in leading_monomials:
+                        lm_exp = sp.Poly(lm, *vars_sym).degree_list()
+                        if all(m_exp[i] >= lm_exp[i] for i in range(len(vars_sym))):
+                            is_divisible = True
+                            break
+                    if not is_divisible:
+                        basis_monomials.append(mono)
+            _MSOLVE_TRACER_CACHE[trace_key] = basis_monomials
+
+        basis_monomials = _MSOLVE_TRACER_CACHE[trace_key]
+        
+        # STEP 3: APPLICATION PHASE (Multiplication Matrix)
+        # Build the matrix encoding multiplication by the last variable [cite: 121, 200]
+        matrix_data = []
+        for m in basis_monomials:
+            # FIX: Ensure .rem() is called as a method to get a Poly object
+            rem_poly = sp.Poly(m * vars_sym[3], *vars_sym).rem(gb)
+            coeffs_dict = rem_poly.as_dict()
+            
+            row = []
+            for b in basis_monomials:
+                b_mono = sp.Poly(b, *vars_sym).monoms()[0]
+                val = coeffs_dict.get(b_mono, 0)
+                # Convert coefficients to floats to prevent coefficient explosion [cite: 11]
+                row.append(float(val.evalf()) if hasattr(val, 'evalf') else float(val))
+            matrix_data.append(row)
+        
+        M = np.array(matrix_data).T # The multiplication matrix [cite: 121, 200]
+        
+        # STEP 4: Solving
+        # Eigenvalues of M are roots for the last variable [cite: 128]
+        vals_q3 = np.linalg.eigvals(M)
+        
+        solutions = []
+        for val in vals_q3:
+            if np.isreal(val):
+                try:
+                    # Final numeric refinement to get the full quaternion vector
+                    sol = sp.nsolve(eqs, vars_sym, [1.0, 0.0, 0.0, float(val.real)])
+                    solutions.append([float(x) for x in sol])
+                except:
+                    continue
+                    
+        return solutions
+
+    except Exception as e:
+        print(f"Traced solver error: {e}")
+        return []

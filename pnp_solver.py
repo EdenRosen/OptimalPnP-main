@@ -157,7 +157,9 @@ class PnPSolver:
         
         print(f" Running polynomial solver...")
         t_start_sympy = time.perf_counter()
-        quaternions = solve_with_sympy_fast(eqs)
+        # quaternions = solve_with_sympy_fast(eqs)
+        # quaternions = solve_with_sympy_poly_optimized(eqs)
+        quaternions = solve_with_sympy_traced(eqs)
         t_end_sympy = time.perf_counter()
         sympy_duration = t_end_sympy - t_start_sympy
         print(f" ✅ Polynomial solver finished in {sympy_duration:.4f}s")
@@ -174,13 +176,13 @@ class PnPSolver:
         best_r = None
         min_err = float('inf')
         
-        # סריקת הווקטורים העצמיים ה"מועמדים"
-        for i in range(3): # בדרך כלל בודקים את ה-3 הנמוכים ביותר
-            r0 = U[:, i] * np.sqrt(3) # סקאלה לפי הסטנדרט של SQPnP
-            # 3. הרצת ה-SQP (שורות 133-145 בקוד ששלחת)
+        
+        for i in range(3): 
+            r0 = U[:, i] * np.sqrt(3) 
+            
             r_refined = self._run_sqp(r0)
             
-            # חישוב שגיאה: r^T * Omega * r
+            
             err = r_refined.T @ omega @ r_refined
             if err < min_err:
                 min_err = err
@@ -189,96 +191,96 @@ class PnPSolver:
 
         R_est = best_r.reshape(3, 3)
 
-        # --- חישוב t מחדש מאפס (הלב של השאלה שלך) ---
         
-        # א. חישוב הקרניים (Rays)
-        rays = self._get_rays(p2d) # invK @ p2d_homog ומנורמל
         
-        # ב. בניית המערכת הליניארית עבור t: (sum W_i) * t = -sum (W_i * R * p_i)
-        # W_i היא מטריצת ההיטל הניצבת לקרן: I - v*v^T
+        
+        rays = self._get_rays(p2d) 
+        
+        
+        
         sum_Wi = np.zeros((3, 3))
         sum_Wi_R_p = np.zeros(3)
         
         for i in range(len(self.p3d)):
             v = rays[i]
-            # מטריצת היטל על המישור הניצב לקרן
+            
             Vi = np.eye(3) - np.outer(v, v)
             Wi = self.weights[i] * Vi
             
             sum_Wi += Wi
-            # הצד הימני של המשוואה: המשקל * המטריצה * הנקודה המסובבת
+            
             sum_Wi_R_p += Wi @ (R_est @ self.p3d[i])
             
-        # ג. פתרון המערכת: t = - inv(sum_Wi) @ sum_Wi_R_p
-        # זהו ה-t שמביא למינימום את השגיאה עבור ה-R שמצאנו
+        
+        
         t_est = -np.linalg.inv(sum_Wi) @ sum_Wi_R_p
         err = self.calc_err(R_est, t_est, rays)
         return R_est, t_est, err
 
     def _run_sqp(self, r):
-        # זהו מימוש פשוט של SolveSQPSystem (שורות 203-253)
-        # במציאות SQPnP משתמש ב-Jacobian של האילוצים
-        for _ in range(15): # מקסימום 15 איטרציות
-            # הטלה למרחב הסיבוב הקרוב ביותר (Nearest Rotation Matrix)
+        
+        
+        for _ in range(15): 
+            
             U, _, Vt = np.linalg.svd(r.reshape(3, 3))
             r_hat = (U @ Vt).flatten()
             
-            # בדיקת התכנסות
+            
             if np.linalg.norm(r - r_hat) < 1e-10:
                 break
             
-            # עדכון הדרגתי (במקור משתמשים ב-Step delta)
+            
             r = r_hat 
         return r
 
     def solve3(self, p2d):
         """
-        פותר PnP בעזרת sp.solve_poly_system על בסיס מטריצת העלות הקוואטרניונית
+        
         """
-        # 1. בניית מטריצת Omega (9x9) כפי שעשינו ב-SQPnP
-        # נניח שזו פונקציה שמחשבת את המטריצה מ-50 הנקודות
-        # (צמצום נתונים חיוני כדי ש-SymPy יוכל להתמודד עם המערכת)
+        
+        
+        
         omega = self._build_Q(p2d)
         
-        # 2. המרה למטריצת M (4x4) של קוואטרניונים (Horn Mapping)
+        
         M = self._map_to_quaternion_matrix(omega)
         print(M)
-        # 3. הגדרת המערכת הסימבולית ב-SymPy
+        
         q0, q1, q2, q3 = sp.symbols('q0 q1 q2 q3', real=True)
         q = sp.Matrix([q0, q1, q2, q3])
         
-        # המרת המטריצה לשברים (Rational) כדי שהסולבר יהיה מדויק ומהיר
+        
         M_sp = sp.Matrix(M).applyfunc(lambda x: sp.nsimplify(x, tolerance=1e-4, rational=True))
-        # מציאת ערכים ווקטורים עצמיים
+        
         eigenvalues, eigenvectors = np.linalg.eigh(M)
 
-        # הווקטור העצמי שמתאים לערך הקטן ביותר
+        
         best_q = eigenvectors[:, 0] 
 
         print(f"eigenvectors: {eigenvectors}")
-        # פונקציית העלות: Cost = q^T * M * q
+        
         cost_func = (q.T * M_sp * q)[0]
         
-        # התנאי למינימום תחת אילוץ נורמה: הנגזרות החלקיות (Grad) חייבות להיות אפס (Lagrange)
-        # או במקרה שלנו - שיטת הכפל הצולב של הנגזרות
+        
+        
         grad = [sp.diff(cost_func, var) for var in [q0, q1, q2, q3]]
         
-        # בניית מערכת הפולינומים (מדרגה 2)
+        
         polys = [
             sp.expand(q0 * grad[1] - q1 * grad[0]),
             sp.expand(q1 * grad[2] - q2 * grad[1]),
             sp.expand(q2 * grad[3] - q3 * grad[2]),
-            q0**2 + q1**2 + q2**2 + q3**2 - 1  # אילוץ נורמת קוואטרניון
+            q0**2 + q1**2 + q2**2 + q3**2 - 1  
         ]
         
         print(f"🚀 Sending {len(polys)} polynomial equations to sp.solve_poly_system...")
         
-        # הקריאה לסולבר הפולינומי
+        
         solutions = sp.solve_poly_system(polys, [q0, q1, q2, q3])
         numeric_solutions = []
         for sol in solutions:
-            # אנחנו עוברים על כל איבר בטופל והופכים אותו ל-float
-            # evalf() מחשב את הערך של הביטוי הסימבולי (כמו sqrt)
+            
+            
             numeric_sol = [float(val.evalf()) if hasattr(val, 'evalf') else float(val) for val in sol]
             numeric_solutions.append(numeric_sol)
         
@@ -288,14 +290,14 @@ class PnPSolver:
     def _map_to_quaternion_matrix(self, Q):
         M = np.zeros((4, 4))
 
-        # אלמנטים על האלכסון (Diagonal elements)
+        
         M[0, 0] = Q[0, 0] + Q[4, 4] + Q[8, 8]
         M[1, 1] = Q[0, 0] - Q[4, 4] - Q[8, 8]
         M[2, 2] = -Q[0, 0] + Q[4, 4] - Q[8, 8]
         M[3, 3] = -Q[0, 0] - Q[4, 4] + Q[8, 8]
 
-        # אלמנטים מחוץ לאלכסון (Off-diagonal elements)
-        # שים לב: המיפוי תלוי בסימנים של ייצוג הקוואטרניון הנבחר
+        
+        
         M[0, 1] = Q[7, 5] - Q[5, 7]
         M[0, 2] = Q[2, 6] - Q[6, 2]
         M[0, 3] = Q[3, 1] - Q[1, 3]
@@ -304,7 +306,7 @@ class PnPSolver:
         M[1, 3] = Q[6, 2] + Q[2, 6]
         M[2, 3] = Q[5, 7] + Q[7, 5]
 
-        # המטריצה סימטרית, לכן נשלים את החלק התחתון
+        
         M = M + M.T - np.diag(np.diag(M))
         return M
 
@@ -329,7 +331,7 @@ def run_benchmark():
     p2d += np.random.normal(0, 0.5, p2d.shape)
     
     pnp_solver = PnPSolver(K_orig, p3d)
-    R_res, t_res, err = pnp_solver.solve3(p2d)
+    R_res, t_res, err = pnp_solver.solve(p2d)
     
     print("\n🏆 --- RESULTS --- 🏆")
     print(f"R:\n{R_res}\nt:\n{t_res}\n")
