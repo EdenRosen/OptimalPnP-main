@@ -12,6 +12,8 @@ Title: Native C++ Exact Grid Experiment (No Python, Mini-SymPy Engine)
 #include <fstream>
 #include <sstream>
 #include <regex>
+#include <chrono>
+#include <unistd.h>
 #include <gmpxx.h>
 #include <Eigen/Dense>
 #include <Eigen/Geometry>
@@ -127,7 +129,10 @@ vector<vector<double>> parse_msolve(const string& output) {
     return sols;
 }
 
-void solve_object_space(const MatrixXd& p3d, const MatrixXd& p2d_noisy, const Matrix3d& invK, double& best_cost, double& t_err) {
+void solve_object_space(const MatrixXd& p3d, const MatrixXd& p2d_noisy, const Matrix3d& invK, 
+                        const Matrix3d& R_gt, const Vector3d& t_gt,
+                        double& best_cost, double& rot_err, double& trans_err,
+                        Matrix3d& R_res, Vector3d& t_res) {
     int n = p3d.rows();
     
     // Normalization
@@ -217,7 +222,14 @@ void solve_object_space(const MatrixXd& p3d, const MatrixXd& p2d_noisy, const Ma
     out.close();
     
     // Assuming msolve is in your PATH or current directory. Update as needed.
-    string cmd = "./msolve -f grid_test.ms -v 0 -p 64";
+    const char* msolve_path = "./msolve";
+    if (access(msolve_path, X_OK) != 0) {
+        cerr << "\n[ERROR] The 'msolve' binary was not found or is not executable in the current directory." << endl;
+        cerr << "Please ensure 'msolve' is present and run 'chmod +x msolve'." << endl;
+        return;
+    }
+
+    string cmd = string(msolve_path) + " -f grid_test.ms -v 0 -p 64";
     char buffer[128];
     string result = "";
     FILE* pipe = popen(cmd.c_str(), "r");
@@ -230,6 +242,7 @@ void solve_object_space(const MatrixXd& p3d, const MatrixXd& p2d_noisy, const Ma
 
     // Evaluate Solutions
     best_cost = INFINITY;
+    Matrix3d best_R = Matrix3d::Identity();
     Vector3d best_t = Vector3d::Zero();
     
     Matrix3d W_n = Matrix3d::Zero();
@@ -260,68 +273,109 @@ void solve_object_space(const MatrixXd& p3d, const MatrixXd& p2d_noisy, const Ma
         if (obj_err < best_cost) {
             best_cost = obj_err;
             best_t = t_est;
+            best_R = R_est;
         }
     }
-    t_err = best_t.norm(); // Assuming true t is Zero
+
+    // Compute Errors relative to ground truth
+    trans_err = (best_t - t_gt).norm();
+    // Angle error in degrees
+    rot_err = acos(fmax(-1.0, fmin(1.0, ((best_R.transpose() * R_gt).trace() - 1.0) / 2.0))) * 180.0 / M_PI;
+    R_res = best_R;
+    t_res = best_t;
 }
 
 // ==========================================
-// 3. GRID RUNNER (STRESS TEST 50 POINTS)
+// 3. TEST DATA RUNNER (JSON)
 // ==========================================
+vector<double> extract_doubles(string s) {
+    vector<double> res;
+    regex re("-?\\d+\\.?\\d*(?:e[+-]?\\d+)?");
+    auto start = sregex_iterator(s.begin(), s.end(), re);
+    auto end = sregex_iterator();
+    for (auto i = start; i != end; ++i) res.push_back(stod(i->str()));
+    return res;
+}
+
 int main() {
-    cout << "🚀 GENERATING GRID DATA IN C++ (50 POINTS STRESS TEST)..." << endl << endl;
+    cout << " --- C++ PnP Solver Benchmark --- " << endl;
+    cout.flush();
+
+    ifstream f("test_data.json");
+    if (!f.is_open()) {
+        cerr << "Error: Could not find 'test_data.json'. Run build_test.py first." << endl;
+        return 1;
+    }
+
+    stringstream buffer;
+    buffer << f.rdbuf();
+    string content = buffer.str();
+    f.close();
 
     Matrix3d K;
-    K << 647.8, 0, 335.9,
-         0, 645.9, 226.0,
-         0, 0, 1.0;
+    K << 647.8, 0, 335.9, 0, 645.9, 226.0, 0, 0, 1.0;
     Matrix3d invK = K.inverse();
 
-    vector<double> depths = {10, 100, 1000, 5000};
-    vector<double> noises = {0.1, 1.0, 3.0};
-    
-    const int N = 50; // הנה 50 הנקודות שלנו!
-    MatrixXd base_pts = MatrixXd::Random(N, 3) * 10.0;
-    base_pts.col(2).setZero(); // נאפס את עמודת Z כדי שהעומק ייקבע לפי הלולאה
-    
-    default_random_engine gen(42); 
+    // Regex to find each individual test unit object { ... }
+    regex unit_re("\\{[^{}]*\"p3d\"[^{}]*\\}");
+    auto units_begin = sregex_iterator(content.begin(), content.end(), unit_re);
+    auto units_end = sregex_iterator();
 
-    ofstream out_csv("grid_full_data.csv");
-    out_csv << "depth,noise,my_cost,my_err";
-    for(int i=0; i<N; i++) out_csv << ",x"<<i<<",y"<<i<<",z"<<i;
-    for(int i=0; i<N; i++) out_csv << ",u"<<i<<",v"<<i;
-    out_csv << "\n";
-
-    for (double z : depths) {
-        for (double sig : noises) {
-            MatrixXd p3d_true = base_pts;
-            for(int i=0; i<N; i++) p3d_true(i, 2) += z;
-            
-            Matrix3d R_true = Matrix3d::Identity();
-            Vector3d t_true = Vector3d::Zero();
-            
-            MatrixXd p2d_noisy(N, 2);
-            normal_distribution<double> noise_dist(0.0, sig);
-            
-            for (int i = 0; i < N; ++i) {
-                Vector3d p_cam = R_true * p3d_true.row(i).transpose() + t_true;
-                double u = (K(0,0) * p_cam(0) / p_cam(2)) + K(0,2) + noise_dist(gen);
-                double v = (K(1,1) * p_cam(1) / p_cam(2)) + K(1,2) + noise_dist(gen);
-                p2d_noisy.row(i) << u, v;
+    int count = 0;
+    for (auto it = units_begin; it != units_end; ++it) {
+        string unit_str = it->str();
+        cout << "\n --- Processing Unit " << count + 1 << " ---" << endl;
+        
+        auto get_section = [&](string key) {
+            size_t start = unit_str.find("\"" + key + "\":");
+            if (start == string::npos) return string("");
+            start = unit_str.find("[", start);
+            int depth = 0;
+            size_t end = start;
+            for (; end < unit_str.size(); ++end) {
+                if (unit_str[end] == '[') depth++;
+                else if (unit_str[end] == ']') depth--;
+                if (depth == 0) break;
             }
-            
-            double my_cost = 0, t_err = 0;
-            cout << "  [GMP] Solving Z=" << z << ", Noise=" << sig << " with 50 points..." << flush;
-            solve_object_space(p3d_true, p2d_noisy, invK, my_cost, t_err);
-            cout << " Done! Cost: " << my_cost << "\n";
-            
-            out_csv << z << "," << sig << "," << my_cost << "," << t_err;
-            for(int i=0; i<N; ++i) out_csv << "," << p3d_true(i,0) << "," << p3d_true(i,1) << "," << p3d_true(i,2);
-            for(int i=0; i<N; ++i) out_csv << "," << p2d_noisy(i,0) << "," << p2d_noisy(i,1);
-            out_csv << "\n";
-        }
+            return unit_str.substr(start, end - start + 1);
+        };
+
+        vector<double> p3d_raw = extract_doubles(get_section("p3d"));
+        vector<double> p2d_raw = extract_doubles(get_section("p2d"));
+        vector<double> r_raw = extract_doubles(get_section("R"));
+        vector<double> t_raw = extract_doubles(get_section("t"));
+        
+        int n = p3d_raw.size() / 3;
+        MatrixXd p3d(n, 3);
+        for(int i=0; i<n; ++i) p3d.row(i) << p3d_raw[i*3], p3d_raw[i*3+1], p3d_raw[i*3+2];
+        MatrixXd p2d(n, 2);
+        for(int i=0; i<n; ++i) p2d.row(i) << p2d_raw[i*2], p2d_raw[i*2+1];
+        Matrix3d R_gt;
+        R_gt << r_raw[0], r_raw[1], r_raw[2], r_raw[3], r_raw[4], r_raw[5], r_raw[6], r_raw[7], r_raw[8];
+        Vector3d t_gt;
+        t_gt << t_raw[0], t_raw[1], t_raw[2];
+
+        double cost = 0, rot_err = 0, trans_err = 0;
+        Matrix3d R_res;
+        Vector3d t_res;
+        
+        auto start_time = chrono::high_resolution_clock::now();
+        solve_object_space(p3d, p2d, invK, R_gt, t_gt, cost, rot_err, trans_err, R_res, t_res);
+        auto end_time = chrono::high_resolution_clock::now();
+        
+        chrono::duration<double> elapsed = end_time - start_time;
+        cout << "Solver took: " << elapsed.count() << " seconds" << endl;
+
+        cout << "\n --- RESULTS UNIT " << ++count << " --- " << endl;
+        cout << "Estimated R:\n" << R_res << endl;
+        cout << "True R:\n" << R_gt << endl;
+        cout << "Estimated t: " << t_res.transpose() << endl;
+        cout << "True t: " << t_gt.transpose() << endl;
+        cout << "Cost: " << cost << endl;
     }
-    out_csv.close();
-    cout << "\n💾 Saved 'grid_full_data.csv' with 50-point datasets.\n";
+    cout << "\nProcessed " << count << " test units from JSON." << endl;
     return 0;
 }
+
+
+// g++ main.cpp -I /usr/include/eigen3 -o main -lgmpxx -lgmp && ./main

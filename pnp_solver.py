@@ -1,4 +1,5 @@
 import time
+import json
 import numpy as np
 import sympy as sp
 from scipy.spatial.transform import Rotation as R_scipy
@@ -17,6 +18,7 @@ class PnPSolver:
         self.set_p3d(p3d, weights)
 
 
+    # converts quaternion to rotation matrix
     @staticmethod
     def quat_to_R(q):
         n = np.linalg.norm(q)
@@ -25,11 +27,13 @@ class PnPSolver:
         # scipy uses [x, y, z, w]
         return R_scipy.from_quat([q[1]/n, q[2]/n, q[3]/n, q[0]/n]).as_matrix()
 
+    # calculates the rays from the camera center to the 2D points in the image captured by the camera
     def _get_rays(self, p2d):
         rays = [self.invK @ np.array([uv[0], uv[1], 1]) for uv in p2d]
         rays = [r / np.linalg.norm(r) for r in rays]
         return rays
     
+    # sets the 3D points with weights to support coreset
     def set_p3d(self, p3d, weights):
         if p3d is None: return
         if weights is None: weights = np.ones(len(p3d))
@@ -40,6 +44,7 @@ class PnPSolver:
         self.p3d_valid = p3d[self.valid_mask]
         self.weights_valid = weights[self.valid_mask]
 
+    # builds the Q matrix used in the polynomial formulation of the PnP problem
     def _build_Q(self, p2d):
         if self.p3d is None: return
         rays = self._get_rays(p2d)
@@ -73,6 +78,7 @@ class PnPSolver:
             Q += self.weights_valid[i] * (A_i.T @ A_i)
         return Q
 
+    # builds the equations for the polynomial formulation of the PnP problem
     def _build_equations(self, p2d):
         p2d_valid = p2d[self.valid_mask]
         Q = self._build_Q(p2d_valid)
@@ -83,12 +89,10 @@ class PnPSolver:
         R31 = 2*(q1*q3 - q0*q2); R32 = 2*(q2*q3 + q0*q1); R33 = q0**2 - q1**2 - q2**2 + q3**2
         r_sym = sp.Matrix([R11, R12, R13, R21, R22, R23, R31, R32, R33])
         
-        def to_rat(x): return sp.Integer(int(round(float(x) * 1)))
         # def to_rat(x): return sp.Integer(int(round(float(x) * 1)))
-        # def to_rat(x): return sp.nsimplify(round(float(x), 2), rational=True)
+        def to_rat(x): return sp.nsimplify(round(float(x), 2), rational=True)
         # def to_rat(x): return sp.nsimplify(x, tolerance=1e-8, rational=True)
         Q_rat = sp.Matrix(9, 9, [to_rat(x) for x in Q.flatten()])
-        print(Q_rat)
         Sq = (r_sym.T * Q_rat * r_sym)[0]
         
         grad = [sp.diff(Sq, x) for x in [q0,q1,q2,q3]]
@@ -100,6 +104,7 @@ class PnPSolver:
         ]
         return eqs
 
+    # extracts the quaternion that minimizes the cost
     def _extract_best_solution(self, quaternions, p2d):
         best_err = np.inf
         best_R, best_t = None, None
@@ -137,6 +142,7 @@ class PnPSolver:
                 
         return best_R, best_t, best_err
     
+    # calculates the cost for a given R and t
     def calc_err(self, R, t, rays):
         err = 0
         for i in range(len(self.p3d)):
@@ -146,6 +152,7 @@ class PnPSolver:
             err += self.weights[i] * np.sum((Pc - proj)**2)
         return err
     
+    # solves the PnP problem
     def solve(self, p2d, p3d=None, weights=None):
         if self.p3d is None:
             if p3d is None:
@@ -155,16 +162,14 @@ class PnPSolver:
         
         eqs = self._build_equations(p2d)
         
-        print(f" Running polynomial solver...")
+        # print(f" Running polynomial solver...")
         t_start_sympy = time.perf_counter()
         # quaternions = solve_with_sympy_fast(eqs)
         # quaternions = solve_with_sympy_poly_optimized(eqs)
-        quaternions = solve_with_sympy_traced(eqs)
+        quaternions = solve_with_msolve(eqs) # the poly solver that we choose
         t_end_sympy = time.perf_counter()
         sympy_duration = t_end_sympy - t_start_sympy
-        print(f" ✅ Polynomial solver finished in {sympy_duration:.4f}s")
-    
-        print(quaternions)
+        # print(f"Polynomial solver finished in {sympy_duration:.4f}s")
 
         best_R, best_t, best_err = self._extract_best_solution(quaternions, p2d)
         return best_R, best_t, best_err
@@ -175,8 +180,7 @@ class PnPSolver:
         
         best_r = None
         min_err = float('inf')
-        
-        
+
         for i in range(3): 
             r0 = U[:, i] * np.sqrt(3) 
             
@@ -188,16 +192,8 @@ class PnPSolver:
                 min_err = err
                 best_r = r_refined
 
-
         R_est = best_r.reshape(3, 3)
-
-        
-        
-        
-        rays = self._get_rays(p2d) 
-        
-        
-        
+        rays = self._get_rays(p2d)
         sum_Wi = np.zeros((3, 3))
         sum_Wi_R_p = np.zeros(3)
         
@@ -211,8 +207,6 @@ class PnPSolver:
             
             sum_Wi_R_p += Wi @ (R_est @ self.p3d[i])
             
-        
-        
         t_est = -np.linalg.inv(sum_Wi) @ sum_Wi_R_p
         err = self.calc_err(R_est, t_est, rays)
         return R_est, t_est, err
@@ -234,35 +228,20 @@ class PnPSolver:
         return r
 
     def solve3(self, p2d):
-        """
-        
-        """
-        
-        
-        
         omega = self._build_Q(p2d)
-        
-        
         M = self._map_to_quaternion_matrix(omega)
         print(M)
         
         q0, q1, q2, q3 = sp.symbols('q0 q1 q2 q3', real=True)
         q = sp.Matrix([q0, q1, q2, q3])
         
-        
         M_sp = sp.Matrix(M).applyfunc(lambda x: sp.nsimplify(x, tolerance=1e-4, rational=True))
-        
         eigenvalues, eigenvectors = np.linalg.eigh(M)
-
-        
         best_q = eigenvectors[:, 0] 
 
         print(f"eigenvectors: {eigenvectors}")
         
         cost_func = (q.T * M_sp * q)[0]
-        
-        
-        
         grad = [sp.diff(cost_func, var) for var in [q0, q1, q2, q3]]
         
         
@@ -273,7 +252,7 @@ class PnPSolver:
             q0**2 + q1**2 + q2**2 + q3**2 - 1  
         ]
         
-        print(f"🚀 Sending {len(polys)} polynomial equations to sp.solve_poly_system...")
+        print(f"Sending {len(polys)} polynomial equations to sp.solve_poly_system...")
         
         
         solutions = sp.solve_poly_system(polys, [q0, q1, q2, q3])
@@ -314,30 +293,69 @@ class PnPSolver:
 # Benchmark
 # ==========================================
 
+# test functions that run on test_data.json generated by build_test.py
+
 def run_benchmark():
-    print("🚀 --- Eden's PnP solver test (using SymPy) --- 🚀")
+    print(" --- Python PnP Solver Benchmark --- ")
     K_orig = np.array([[647.8, 0, 335.9], [0, 645.9, 226.0], [0, 0, 1.0]])
     
-    np.random.seed(42)
-    n_points = 42
-    p3d = np.random.rand(n_points, 3) * 10
-    p3d[:, 2] += 5.0
-    # p3d[:, 1] += 3.0
-    R_true = R_scipy.from_euler('xyz', [5, -5, 10], degrees=True).as_matrix()
-    t_true = np.array([0.5, -0.2, 1.0])
-    
-    pc = (R_true @ p3d.T).T + t_true
-    p2d = (K_orig[:2, :2] @ (pc[:, :2] / pc[:, 2:]).T).T + K_orig[:2, 2]
-    p2d += np.random.normal(0, 0.5, p2d.shape)
-    
-    pnp_solver = PnPSolver(K_orig, p3d)
-    R_res, t_res, err = pnp_solver.solve(p2d)
-    
-    print("\n🏆 --- RESULTS --- 🏆")
-    print(f"R:\n{R_res}\nt:\n{t_res}\n")
-    print(f"Cost: {err:.6f}")
+    try:
+        with open('test_data.json', 'r') as f:
+            test_units = json.load(f)
+    except FileNotFoundError:
+        print("Error: 'test_data.json' not found. Please run 'build_test.py' first.")
+        return
 
-    print(f"R:\n{R_true}\nt:\n{t_true}\n")
+    for i, unit in enumerate(test_units):
+        print(f"\n --- Processing Unit {i+1}/{len(test_units)} ---")
+        p3d = np.array(unit['p3d'])
+        p2d = np.array(unit['p2d'])
+        R_true = np.array(unit['R'])
+        t_true = np.array(unit['t'])
+
+        start_time = time.perf_counter()
+        pnp_solver = PnPSolver(K_orig, p3d)
+        R_res, t_res, err = pnp_solver.solve(p2d)
+        end_time = time.perf_counter()
+        print(f"Solver took: {end_time - start_time:.6f} seconds")
+        
+        print(f"\n --- RESULTS UNIT {i+1} --- ")
+        print(f"Estimated R:\n{np.round(R_res, 4)}")
+        print(f"True R:\n{np.round(R_true, 4)}")
+        print(f"Estimated t: {np.round(t_res, 4)}")
+        print(f"True t: {np.round(t_true, 4)}")
+        print(f"Cost: {err:.6f}")
+
+def run_fast_benchmark(n_limit=50):
+    print(f" --- Python PnP Solver Fast Benchmark (Average over {n_limit} units) --- ")
+    K_orig = np.array([[647.8, 0, 335.9], [0, 645.9, 226.0], [0, 0, 1.0]])
+    
+    try:
+        with open('test_data.json', 'r') as f:
+            test_units = json.load(f)
+    except FileNotFoundError:
+        print("Error: 'test_data.json' not found. Please run 'build_test.py' first.")
+        return
+
+    test_units = test_units[:n_limit]
+    n_units = len(test_units)
+    total_time = 0
+    total_cost = 0
+
+    for unit in test_units:
+        p3d = np.array(unit['p3d'])
+        p2d = np.array(unit['p2d'])
+
+        start_t = time.perf_counter()
+        pnp_solver = PnPSolver(K_orig, p3d)
+        _, _, err = pnp_solver.solve(p2d)
+        total_time += (time.perf_counter() - start_t)
+        total_cost += err
+        print('unit number: ' + str(test_units.index(unit) + 1))
+
+    print("\n --- FINAL AVERAGES --- ")
+    print(f"Average Solver Time: {total_time / n_units:.6f} seconds")
+    print(f"Average Solver Cost: {total_cost / n_units:.6f}")
 
 if __name__ == "__main__":
     run_benchmark()

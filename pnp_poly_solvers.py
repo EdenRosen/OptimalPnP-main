@@ -37,7 +37,7 @@ def run_msolve_pipeline(msolve_input):
         print(f"Error: {stderr}", file=sys.stderr)
     return stdout
 
-# Solves the PnP problem given 3D points and 2D projections, returning R,t and cost
+# solves using the msolve pipeline
 def solve_with_msolve(equations):
     polys = [str(sp.expand(sp.together(e).as_numer_denom()[0])).replace("**","^") for e in equations]
     
@@ -98,7 +98,7 @@ def solve_with_sympy(equations):
         sol = sp.nsolve(equations, (q0, q1, q2, q3), initial_guess)
         return [[float(v) for v in sol]]
     except Exception as e:
-        print(f"❌ SymPy Solver failed: {e}")
+        print(f"SymPy Solver failed: {e}")
         return []
 
 def solve_with_sympy_exact(equations):
@@ -112,7 +112,7 @@ def solve_with_sympy_exact(equations):
             results.append(res)
         return results
     except Exception as e:
-        print(f"❌ SymPy Exact Solver failed: {e}")
+        print(f"SymPy Exact Solver failed: {e}")
         return []
     
 def solve_with_sympy_poly(equations):
@@ -121,34 +121,27 @@ def solve_with_sympy_poly(equations):
         solutions = sp.solve_poly_system(equations, q0, q1, q2, q3)
         return [[float(v) for v in sol] for sol in solutions]
     except Exception as e:
-        print(f"❌ SymPy Poly Solver failed: {e}")
+        print(f"SymPy Poly Solver failed: {e}")
         return []
 
 def solve_with_sympy_poly_optimized(equations):
     vars = sp.symbols('q0 q1 q2 q3')
     try:
-        print(" ⏳ Step 1/3: Converting equations to Polynomial objects...")
+        print("Converting equations to Polynomial objects...")
         poly_eqs = [sp.Poly(e, *vars, domain='QQ') for e in equations]
-        
-        print(" ⏳ Step 2/3: Computing Groebner Basis (This is the heavy part)...")
-        
+        print("Computing Groebner Basis (This is the heavy part)...")
         basis = groebner(poly_eqs, *vars, order='lex')
-        print(" ✅ Step 2/3: Finished Groebner Basis computation.")
-        
-        print(" ⏳ Step 3/3: Extracting roots from basis...")
-        
+        print("Finished Groebner Basis computation.")
         solutions = sp.solve_poly_system(basis, *vars)
         
         return [[float(v) for v in sol] for sol in solutions]
     except Exception as e:
-        print(f"❌ Failed: {e}")
+        print(f"Failed: {e}")
         return []
 
 def solve_with_sympy_fast(equations):
     q0, q1, q2, q3 = sp.symbols('q0 q1 q2 q3')
     
-    # We provide multiple initial guesses to find different potential solutions
-    # The first one is the "no rotation" identity [1, 0, 0, 0]
     guesses = [
         [1.0, 0.0, 0.0, 0.0],
         [0.0, 1.0, 0.0, 0.0],
@@ -159,25 +152,18 @@ def solve_with_sympy_fast(equations):
     results = []
     for guess in guesses:
         try:
-            # nsolve is the numerical solver - it's MUCH faster than solve_poly_system
             sol = sp.nsolve(equations, (q0, q1, q2, q3), guess, tol=1e-6)
             q_sol = [float(v) for v in sol]
-            # Avoid duplicates
             if not any(np.allclose(q_sol, r, atol=1e-3) for r in results):
                 results.append(q_sol)
         except:
-            continue # If one guess fails to converge, try the next
+            continue
             
     return results
 
 
 
-
-import sympy as sp
-import numpy as np
-
-# Global cache to store the "Trace" (structural meta-data)
-# Mimics msolve's ability to learn structural information from a first run 
+# solving with sympy solver and with tracing
 _MSOLVE_TRACER_CACHE = {}
 
 def solve_with_sympy_traced(eqs):
@@ -186,17 +172,12 @@ def solve_with_sympy_traced(eqs):
     trace_key = (num_eqs, len(vars_sym))
     
     try:
-        # STEP 1: Compute DRL Basis (fastest order for F4) [cite: 69, 101]
-        # msolve relies on <DRL because <LEX is usually much more expensive [cite: 10, 101]
         gb = sp.groebner(eqs, *vars_sym, order='grlex')
         
-        # STEP 2: LEARNING PHASE (Tracer Setup)
-        # Identify the basis monomials for the quotient ring P/I [cite: 121, 131]
         if trace_key not in _MSOLVE_TRACER_CACHE:
             poly_gb = [sp.Poly(g, *vars_sym) for g in gb]
             leading_monomials = [p.LM for p in poly_gb]
             
-            # Find monomials NOT divisible by the leading terms of the GB [cite: 72, 75]
             basis_monomials = []
             max_deg = sum(p.total_degree() for p in poly_gb)
             for deg in range(max_deg + 1):
@@ -215,11 +196,8 @@ def solve_with_sympy_traced(eqs):
 
         basis_monomials = _MSOLVE_TRACER_CACHE[trace_key]
         
-        # STEP 3: APPLICATION PHASE (Multiplication Matrix)
-        # Build the matrix encoding multiplication by the last variable [cite: 121, 200]
         matrix_data = []
         for m in basis_monomials:
-            # FIX: Ensure .rem() is called as a method to get a Poly object
             rem_poly = sp.Poly(m * vars_sym[3], *vars_sym).rem(gb)
             coeffs_dict = rem_poly.as_dict()
             
@@ -227,21 +205,17 @@ def solve_with_sympy_traced(eqs):
             for b in basis_monomials:
                 b_mono = sp.Poly(b, *vars_sym).monoms()[0]
                 val = coeffs_dict.get(b_mono, 0)
-                # Convert coefficients to floats to prevent coefficient explosion [cite: 11]
                 row.append(float(val.evalf()) if hasattr(val, 'evalf') else float(val))
             matrix_data.append(row)
         
-        M = np.array(matrix_data).T # The multiplication matrix [cite: 121, 200]
+        M = np.array(matrix_data).T
         
-        # STEP 4: Solving
-        # Eigenvalues of M are roots for the last variable [cite: 128]
         vals_q3 = np.linalg.eigvals(M)
         
         solutions = []
         for val in vals_q3:
             if np.isreal(val):
                 try:
-                    # Final numeric refinement to get the full quaternion vector
                     sol = sp.nsolve(eqs, vars_sym, [1.0, 0.0, 0.0, float(val.real)])
                     solutions.append([float(x) for x in sol])
                 except:
